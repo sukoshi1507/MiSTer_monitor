@@ -25,6 +25,7 @@
 
 #include <LovyanGFX.hpp>
 #include <Arduino.h>
+#include <Wire.h>
 #include <Adafruit_NeoPixel.h>
 #include <driver/gpio.h>
 #include <esp_timer.h>
@@ -531,6 +532,111 @@ private:
   }
 };
 
+// ---------- Battery gauge (M5GO Bottom: IP5306 on I2C 0x75) -----------------
+//
+// The IP5306 power-bank controller is on the shared Grove I2C bus (SDA=21,
+// SCL=22). It is not a fuel gauge: register 0x78 reports the state of charge
+// in four 25 % steps (bits 7:4), and bit 3 of 0x70 / 0x71 flags charging and
+// charge-complete. Polled slowly from Board.update() with a short Wire
+// timeout, so a missing or wedged PMIC cannot stall the UI or the LED
+// animations. Boards without an IP5306 leave present() false and the UI
+// hides the indicator.
+
+struct BoardBattery {
+  static constexpr uint8_t  I2C_ADDR  = 0x75;
+  static constexpr uint8_t  PIN_SDA   = 21;
+  static constexpr uint8_t  PIN_SCL   = 22;
+  static constexpr uint8_t  REG_CHG   = 0x70;   // bit 3: charging
+  static constexpr uint8_t  REG_FULL  = 0x71;   // bit 3: charge complete
+  static constexpr uint8_t  REG_LEVEL = 0x78;   // bits 7:4: 0x00=100 0x80=75 0xC0=50 0xE0=25
+  static constexpr uint32_t POLL_MS   = 5000;
+  static constexpr uint8_t  MAX_FAILS = 3;      // ignore transient read glitches
+
+  bool present()  const { return _present; }
+  int  level()    const { return _percent; }    // 25/50/75/100, -1 until known
+  bool charging() const { return _charging; }
+  bool full()     const { return _full; }
+
+  void begin() {
+    Wire.begin(PIN_SDA, PIN_SCL);
+    Wire.setClock(100000);
+    Wire.setTimeOut(50);
+    // Poll from the first Board.update(), once setup() has started Serial:
+    // Board.begin() runs before Serial.begin() on this board.
+    _lastPoll = millis() - POLL_MS;
+  }
+
+  void update() {
+    const unsigned long now = millis();
+    if (now - _lastPoll < POLL_MS) return;
+    _lastPoll = now;
+    poll();
+  }
+
+private:
+  bool _present  = false;
+  int  _percent  = -1;
+  bool _charging = false;
+  bool _full     = false;
+  uint8_t _fails = 0;
+  bool _notified = false;
+  unsigned long _lastPoll = 0;
+
+  bool readReg(uint8_t reg, uint8_t& val) {
+    Wire.beginTransmission(I2C_ADDR);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0) return false;
+    if (Wire.requestFrom((uint8_t)I2C_ADDR, (uint8_t)1) != 1) return false;
+    val = (uint8_t)Wire.read();
+    return true;
+  }
+
+  void poll() {
+    uint8_t lvl = 0xFF, chgReg = 0xFF, fullReg = 0xFF;
+    const bool ok = readReg(REG_LEVEL, lvl) &&
+                    readReg(REG_CHG, chgReg) &&
+                    readReg(REG_FULL, fullReg);
+    const uint8_t nibble = lvl & 0xF0;
+    const bool valid = ok && (nibble == 0x00 || nibble == 0x80 ||
+                              nibble == 0xC0 || nibble == 0xE0);
+
+    if (!valid) {
+      if (_fails < 255) _fails++;
+      if (_present && _fails < MAX_FAILS) return;   // keep the last good reading
+      if (_present || !_notified) {
+        _present  = false;
+        _percent  = -1;
+        _charging = false;
+        _full     = false;
+        _notified = true;
+        Serial.println("[BATTERY] IP5306 not detected - battery indicator hidden");
+      }
+      return;
+    }
+
+    const int pct = (nibble == 0x00) ? 100 :
+                    (nibble == 0x80) ? 75  :
+                    (nibble == 0xC0) ? 50  : 25;
+    const bool charging = (chgReg  & 0x08) != 0;
+    const bool full     = (fullReg & 0x08) != 0;
+
+    const bool changed = !_present || pct != _percent ||
+                         charging != _charging || full != _full;
+    _fails    = 0;
+    _present  = true;
+    _percent  = pct;
+    _charging = charging;
+    _full     = full;
+    _notified = true;
+
+    if (changed) {
+      Serial.printf("[BATTERY] IP5306: %d%%%s%s\n", pct,
+                    charging ? " charging" : "",
+                    full ? " full" : "");
+    }
+  }
+};
+
 // ---------- Board configuration ---------------------------------------------
 
 struct BoardConfig {
@@ -557,6 +663,7 @@ struct BoardClass {
   BoardTouch    Touch;
   BoardSpeaker  Speaker;
   BoardLeds     Leds;
+  BoardBattery  Battery;
 
   BoardConfig config() { return BoardConfig(); }
 
@@ -571,6 +678,7 @@ struct BoardClass {
 
     Leds.begin();
     Speaker.begin();
+    Battery.begin();
 
     // A/B/C are active-low and use the board's external pull-ups. GPIO34-39
     // have no internal pull resistors, so use plain INPUT.
@@ -644,6 +752,7 @@ struct BoardClass {
     }
 
     Leds.update();
+    Battery.update();
   }
 
 private:

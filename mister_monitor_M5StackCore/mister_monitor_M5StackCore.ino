@@ -716,6 +716,7 @@ void drawProgressBar(int x, int y, int w, int h, float percent);
 void drawStorageBar(int x, int y, int w, int h, float percent);
 void drawDigitalClock(int x, int y, String time, String label);
 void drawStatusIndicator(int x, int y, uint16_t color, bool active);
+void drawBatteryIndicator(int xRight, int yTop, bool dimmed);
 void drawRadarScan(int centerX, int centerY, int radius, int angle);
 void drawPortArray(int x, int y, int usbCount, int serialCount);
 void drawDataTransmission();
@@ -3424,6 +3425,7 @@ static int  standbyStatusDotX  = 0;         // where the status line put its dot
 static int  standbyStatusDotY  = 0;
 static int  standbyDrawnPulse  = -1;
 static int  standbyDrawnTemp   = -10000; // tenths of a degree; -9999 = none, -10000 = unset
+static int  standbyDrawnBattery = -1;    // packed level/charging/full, -1 = hidden
 
 // The two lines under the rule scroll when they do not fit, with the same
 // helper and the same [ui] scroll timings as the rest of the interface.
@@ -3753,6 +3755,30 @@ static void drawStandbyLinkDot() {
   standbyDrawnLink = link;
 }
 
+// Battery readout in the top-right corner. Repainted only when the 25 % step
+// or the charge state changes; the band is cleared first so a disappearing
+// IP5306 (or a shorter "75%" after "CHG 100%") leaves no stale pixels.
+#define STANDBY_BATTERY_X       (TARGET_WIDTH - 12)
+#define STANDBY_BATTERY_Y       10
+#define STANDBY_BATTERY_CLEAR_X 230
+#define STANDBY_BATTERY_CLEAR_Y 6
+#define STANDBY_BATTERY_CLEAR_W 82
+#define STANDBY_BATTERY_CLEAR_H 18
+
+static void drawStandbyBattery() {
+  const bool known = Board.Battery.present() && Board.Battery.level() >= 0;
+  const int state = known
+    ? (Board.Battery.level() |
+       (Board.Battery.charging() ? 0x100 : 0) |
+       (Board.Battery.full()     ? 0x200 : 0))
+    : -1;
+  if (state == standbyDrawnBattery) return;
+  display.fillRect(STANDBY_BATTERY_CLEAR_X, STANDBY_BATTERY_CLEAR_Y,
+                   STANDBY_BATTERY_CLEAR_W, STANDBY_BATTERY_CLEAR_H, THEME_BLACK);
+  if (known) drawBatteryIndicator(STANDBY_BATTERY_X, STANDBY_BATTERY_Y, true);
+  standbyDrawnBattery = state;
+}
+
 // Black screen, the logo at its centre, the link dot in the corner, and the
 // backlight breathing.
 static void drawStandbyMinimal(bool fullRedraw) {
@@ -3773,8 +3799,10 @@ static void drawStandbyMinimal(bool fullRedraw) {
       display.print(note);
     }
     standbyDrawnLink = -1;
+    standbyDrawnBattery = -1;
   }
   drawStandbyLinkDot();
+  drawStandbyBattery();
   standbyBacklightBreathe();
 }
 
@@ -3913,6 +3941,7 @@ static void drawStandbyClock(bool fullRedraw, const struct tm* t) {
     standbyDrawnLink  = -1;
     standbyDrawnPulse = -1;
     standbyDrawnTemp  = -10000;
+    standbyDrawnBattery = -1;
   }
   standbyBacklightWrite(255);
 
@@ -3994,6 +4023,8 @@ static void drawStandbyClock(bool fullRedraw, const struct tm* t) {
                        standbyDimColor(display.color565(r * pulse / 255, g * pulse / 255, 0)));
     standbyDrawnPulse = pulse;
   }
+
+  drawStandbyBattery();
 }
 
 // The clock screen needs a valid time. Until there is one the minimal screen
@@ -7926,6 +7957,8 @@ void displayMainHUD() {
   
   // Digital uptime clock
   drawDigitalClock(10, 130, uptimeFormatted, "UPTIME");
+  // Battery readout (M5GO Bottom IP5306), right-aligned on the same row.
+  drawBatteryIndicator(310, 130, false);
   
   // Metrics in small panels
   drawMiniPanel(10, 170, 90, 30, "CPU", String(cpuUsage, 1) + "%", cpuUsage > 80 ? THEME_RED : THEME_GREEN);
@@ -8282,6 +8315,41 @@ void drawDigitalClock(int x, int y, String time, String label) {
   Lcd.setTextSize(2);
   Lcd.setCursor(x + 60, y - 3);
   Lcd.print(time);
+}
+
+// Battery glyph + percentage, right-aligned at xRight, for the M5GO Bottom's
+// IP5306. Draws nothing when no PMIC answered, so boards without one keep
+// their original layout. Charging swaps the fill colour to cyan and prefixes
+// the percentage with "CHG ".
+void drawBatteryIndicator(int xRight, int yTop, bool dimmed) {
+  if (!Board.Battery.present() || Board.Battery.level() < 0) return;
+
+  const int pct = Board.Battery.level();
+  const bool charging = Board.Battery.charging() && !Board.Battery.full();
+  uint16_t color = charging ? THEME_CYAN
+                 : (pct <= 25) ? THEME_RED
+                 : (pct <= 50) ? THEME_YELLOW
+                 : THEME_GREEN;
+  if (dimmed) color = standbyDimColor(color);
+
+  char label[12];
+  if (charging) snprintf(label, sizeof(label), "CHG %d%%", pct);
+  else          snprintf(label, sizeof(label), "%d%%", pct);
+
+  const int GLYPH_W = 18, GLYPH_H = 10, NUB_W = 2, GAP = 4;
+  const int textW = (int)strlen(label) * 6;
+  const int x = xRight - (GLYPH_W + NUB_W + GAP + textW);
+  const int y = yTop;
+
+  Lcd.drawRect(x, y, GLYPH_W, GLYPH_H, color);
+  Lcd.fillRect(x + GLYPH_W, y + 3, NUB_W, 4, color);
+  const int fillW = ((GLYPH_W - 4) * pct + 50) / 100;
+  if (fillW > 0) Lcd.fillRect(x + 2, y + 2, fillW, GLYPH_H - 4, color);
+
+  Lcd.setTextSize(1);
+  Lcd.setTextColor(color, THEME_BLACK);
+  Lcd.setCursor(x + GLYPH_W + NUB_W + GAP, y + 1);
+  Lcd.print(label);
 }
 
 void drawStatusIndicator(int x, int y, uint16_t color, bool active) {

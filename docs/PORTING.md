@@ -205,6 +205,10 @@ A/B/C (GPIO39/38/37, active low) to synthetic touches, and drives the 10
 SK6812 LEDs on GPIO15 (Adafruit NeoPixel) and the GPIO25 speaker with their
 own LEDC channel. The IPS/non-IPS panel revision is sampled on the reset line
 the way M5GFX does. `FIRMWARE_BOARD_ID` is `m5stack_core`.
+`BoardBattery` polls the M5GO Bottom's IP5306 (I2C `0x75` on SDA 21 / SCL 22)
+every 5 s for the 25 % battery steps and the charging/full flags, shown on the
+HUD uptime row and the standby screen's top-right corner; it hides itself when
+no IP5306 answers.
 
 Arduino IDE → Tools (esp32 board package 3.3.12):
 

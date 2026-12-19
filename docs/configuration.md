@@ -336,7 +336,11 @@ because the M5GO Bottom speaker is much louder at 128). Each button plays a
 soft two-note blip (PREV falls C5→G4, SCAN repeats D5, NEXT rises E5→G5) with
 a short attack and an exponential decay instead of a flat square tone.
 The 320×240 layout and `SD_card_content/M5StackCore/` artwork are shared with
-the CYD 2.8" boards. See [PORTING.md](PORTING.md#m5stack-core-basic-gen1--m5go-bottom)
+the CYD 2.8" boards. The M5GO Bottom's IP5306 power controller is polled over
+I2C (address `0x75`, every 5 s) and shown as a battery glyph with a percentage
+in the HUD uptime row and the top-right corner of the standby screen. It turns
+cyan and prefixes `CHG` while charging, and is hidden automatically when no
+IP5306 answers. See [PORTING.md](PORTING.md#m5stack-core-basic-gen1--m5go-bottom)
 for the button map and build settings.
 
 ### Waveshare ESP32-S3-Touch-LCD-2.8 V2
